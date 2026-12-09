@@ -1,0 +1,68 @@
+name: Check release asset names
+
+# Runs when a release is published or edited (including when a file is added
+# on GitHub). Assets whose names are not for the MC6 MKII are deleted.
+on:
+  release:
+    types: [published, edited]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to check
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: check-release-assets-${{ github.event.release.id || github.event.inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  check-assets:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete assets that are not MC6 MKII files
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          # Current uploads use MC6MKII. Older uploads use MC6MK2 or MC6_v:
+          #   2025-08-29_MC6MKII_Firmware_v_3_13_6_250829500.hex
+          #   2021-12-21_MC6MK2_Firmware_v_3_9_6.hex
+          #   20180506_MC6_v3_0_1.hex
+          # An MC6 PRO or MC8 file does not match.
+          allow='MC6MKII|MC6MK2|MC6_v'
+          reject=''
+
+          mapfile -t names < <(gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name')
+
+          deleted=0
+          for name in "${names[@]}"; do
+            if [[ -z "$name" ]]; then
+              continue
+            fi
+            if [[ -n "$reject" && "$name" =~ $reject ]]; then
+              echo "Deleting mismatched asset: $name"
+              gh release delete-asset "$TAG" "$name" --repo "$REPO" --yes
+              deleted=$((deleted + 1))
+              continue
+            fi
+            if [[ "$name" =~ $allow ]]; then
+              echo "OK: $name"
+              continue
+            fi
+            echo "Deleting mismatched asset: $name"
+            gh release delete-asset "$TAG" "$name" --repo "$REPO" --yes
+            deleted=$((deleted + 1))
+          done
+
+          if (( deleted > 0 )); then
+            echo "Deleted $deleted asset(s) that are not MC6 MKII files."
+            exit 1
+          fi
+
+          echo "All release assets match MC6 MKII."
